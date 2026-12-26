@@ -23,7 +23,7 @@ jobs:
       - name: Create Capacitor project
         run: |
           npm init -y
-          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/local-notifications
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/local-notifications@6
           npx cap init CharlieTube com.charlie.tube --web-dir=www
           mkdir -p www
           cp charlietube.html www/index.html
