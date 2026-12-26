@@ -270,6 +270,16 @@ body.crop::before{display:none}
 }
 [hidden]{display:none!important}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+body.crop .frame iframe{inset:auto;left:50%;top:50%;width:max(100vw,calc(100dvh*16/9));height:max(100dvh,calc(100vw*9/16));transform:translate(-50%,-50%)}
+body.crop #frame video{object-fit:cover}
+.gv{position:absolute;inset:0;z-index:4;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.frame.mini .gv{display:none}
+.gbar{position:absolute;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 14px);height:30px;display:flex;align-items:center;opacity:0;transition:opacity .25s;pointer-events:none}
+body.ctl .gbar{opacity:1;pointer-events:auto}
+.gbar .gtrack{position:relative;width:100%;height:4px;background:rgba(255,255,255,.3);border-radius:4px}
+.gfill{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--p);border-radius:4px}
+.frame{transition:none}
 </style>
 </head>
 <body>
@@ -320,9 +330,37 @@ function LP(el,ev){
 async function offSync(){
  try{const all=await offDB('readonly',s=>s.getAll()),have=new Set(S.videos.map(v=>v.vid));
   for(const r of all){TH[r.id]=r.thumb;
-   if(!r.lib){S.videos.unshift({id:uid(),vid:r.id,title:r.name.replace(/\.\w+$/,''),cats:[],fav:false,added:r.t,dur:Math.round(r.dur)||undefined});r.lib=1;await offDB('readwrite',s=>s.put(r))}
+   if(!r.lib){S.videos.unshift({id:uid(),vid:r.id,title:(r.meta||r.name.replace(/\.\w+$/,'')),cats:[],fav:false,added:r.t,dur:Math.round(r.dur)||undefined});r.lib=1;await offDB('readwrite',s=>s.put(r))}
    else if(!have.has(r.id))await offDB('readwrite',s=>s.delete(r.id))}
   save();render()}catch(e){toast('Offline storage is not available here')}
+}
+
+/* Title from MP4 metadata (©nam). Reads the start and end of the file; returns '' when there is none. */
+async function mp4Title(file){
+ try{
+  const CH=8*1024*1024,n=file.size;
+  const parts=[];
+  parts.push({off:0,buf:new Uint8Array(await file.slice(0,Math.min(CH,n)).arrayBuffer())});
+  if(n>CH)parts.push({off:Math.max(CH,n-CH),buf:new Uint8Array(await file.slice(Math.max(CH,n-CH),n).arrayBuffer())});
+  const pat=[0xA9,0x6E,0x61,0x6D],dat=[0x64,0x61,0x74,0x61];
+  const find=(b,p,from)=>{for(let i=from;i+p.length<=b.length;i++){let ok=true;for(let k=0;k<p.length;k++){if(b[i+k]!==p[k]){ok=false;break}}if(ok)return i}return -1};
+  for(const part of parts){
+   const b=part.buf;let at=find(b,pat,0);
+   while(at>=0){
+    const d=find(b,dat,at);
+    if(d>=0&&d-at<48){
+     const size=(b[d-4]<<24|b[d-3]<<16|b[d-2]<<8|b[d-1])>>>0;
+     const start=d+12,end=Math.min(b.length,d-4+size);
+     if(size>16&&end>start){
+      const t=new TextDecoder('utf-8').decode(b.subarray(start,end)).replace(/\0/g,'').trim();
+      if(t)return t;
+     }
+    }
+    at=find(b,pat,at+4);
+   }
+  }
+ }catch(e){}
+ return '';
 }
 function offInfo(file){return new Promise(done=>{const m=document.createElement('video'),u=URL.createObjectURL(file);let end=false;
  const fin=thumb=>{if(end)return;end=true;const dur=m.duration||0;m.removeAttribute('src');URL.revokeObjectURL(u);done({thumb,dur})};
@@ -330,14 +368,14 @@ function offInfo(file){return new Promise(done=>{const m=document.createElement(
  m.onseeked=()=>{try{const c=document.createElement('canvas');c.width=320;c.height=180;const w=m.videoWidth,h=m.videoHeight,k=Math.max(320/w,180/h);c.getContext('2d').drawImage(m,(320-w*k)/2,(180-h*k)/2,w*k,h*k);fin(c.toDataURL('image/jpeg',.7))}catch(e){fin('')}};
  m.onerror=()=>fin('');setTimeout(()=>fin(''),6000);m.src=u})}
 document.addEventListener('change',async e=>{if(!e.target.matches('[data-offadd]'))return;const files=[...e.target.files];let n=0;
- for(const f of files){toast('Adding '+(n+1)+' of '+files.length);try{const rec={id:'local_'+uid(),name:f.name,blob:f,t:Date.now(),...await offInfo(f)};await offDB('readwrite',s=>s.put(rec));n++}catch(x){toast('Not enough space for '+f.name);break}}
+ for(const f of files){toast('Adding '+(n+1)+' of '+files.length);try{const rec={id:'local_'+uid(),name:f.name,blob:f,t:Date.now(),meta:await mp4Title(f),...await offInfo(f)};await offDB('readwrite',s=>s.put(rec));n++}catch(x){toast('Not enough space for '+f.name);break}}
  await offSync()});
 document.addEventListener('click',e=>{if(!e.target.closest('[data-off]'))return;try{localStorage.setItem('mvl_mode',OFF?'on':'off')}catch(x){}location.href=location.href.split('#')[0]+(location.hash==='#home'?'':'#home');location.reload()});
 if(OFF){document.body.classList.add('off');setTimeout(offSync,0)}
 const sortCats=()=>S.cats.sort((a,b)=>String(a.name).localeCompare(String(b.name),undefined,{sensitivity:'base',numeric:true}));
 if(OFF){try{S.cats=JSON.parse(localStorage.getItem(KEY)).cats||[]}catch(e){}}
 sortCats();
-const save=()=>{sortCats();try{localStorage.setItem(SKEY,JSON.stringify(S));if(OFF){const m=JSON.parse(localStorage.getItem(KEY)||'{}');m.cats=S.cats;localStorage.setItem(KEY,JSON.stringify(m))}}catch(e){toast('Couldn’t save. Browser storage is unavailable.')}};
+const save=()=>{sortCats();try{localStorage.setItem(SKEY,JSON.stringify(S));if(OFF){const m=JSON.parse(localStorage.getItem(KEY)||'{}');m.cats=S.cats;localStorage.setItem(KEY,JSON.stringify(m))}}catch(e){toast('Couldn’t save on this device.')}};
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const P=d=>`<svg viewBox="0 0 24 24">${d}</svg>`;
@@ -497,7 +535,7 @@ window.addEventListener('popstate',()=>{pushes=Math.max(0,pushes-1);if(R.open){c
 /* Leaving a watch page: keep playing in the mini player if auto pop-up is on, otherwise pause */
 function leaveWatch(){
  const playing=!!(ytp&&ytp.getPlayerState&&ytp.getPlayerState()===1);
- if(playing&&S.autoPop!==false){ui.mini=true;return}
+ if(playing){ui.mini=true;return}
  ui.mini=false;
  try{ytp&&ytp.pauseVideo()}catch(e){}
 }
@@ -507,19 +545,42 @@ const LN=()=>(window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.LocalNotifi
 const remindPool=()=>{const m=new Map();S.videos.filter(v=>v.wl).forEach(v=>m.set(v.id,v));rlPool().forEach(v=>m.set(v.id,v));return [...m.values()]};
 const pickOne=pool=>pool[Math.floor(Math.random()*pool.length)];
 const RIDS=[...Array(21)].map((_,i)=>1000+i);
+async function thumbAttach(v){
+ try{
+  const fsp=FS(); if(!fsp)return [];
+  let b64='';
+  if(OFF){const d=TH[v.vid];if(!d||d.indexOf(',')<0)return [];b64=d.split(',')[1]}
+  else{
+   const r=await fetch('https://i.ytimg.com/vi/'+v.vid+'/hqdefault.jpg');if(!r.ok)return [];
+   const buf=new Uint8Array(await r.arrayBuffer());let str='';
+   for(let i=0;i<buf.length;i+=8192)str+=String.fromCharCode.apply(null,buf.subarray(i,i+8192));
+   b64=btoa(str);
+  }
+  const key=v.vid.replace(/[^A-Za-z0-9_-]/g,'');
+  const w=await fsp.writeFile({path:'thumb-'+key+'.jpg',data:b64,directory:'CACHE',recursive:true});
+  return [{id:'t'+key.slice(0,24),url:w.uri}];
+ }catch(e){return []}
+}
 async function scheduleReminders(){
  const ln=LN(); if(!NATIVE()||!ln)return;
  try{
-  await ln.cancel({notifications:RIDS.map(id=>({id}))});
+  await ln.cancel({notifications:[...Array(42)].map((_,i)=>({id:1000+i}))});
   if(!S.remind.on)return;
-  const pool=remindPool(); if(!pool.length)return;
+  const wl=S.videos.filter(v=>v.wl);
+  const rl=rlPool().filter(v=>!v.wl);
+  const roulettePool=rl.length?rl:S.videos;
   const now=new Date(),list=[];
   for(let d=0;d<7;d++)for(let k=0;k<3;k++){
    const [h,m]=(S.remind.times[k]||'09:00').split(':').map(Number);
    const at=new Date(now.getFullYear(),now.getMonth(),now.getDate()+d,h,m,0);
    if(at<=now)continue;
-   const v=pickOne(pool);
-   list.push({id:1000+d*3+k,title:'CharlieTube',body:'Watch next: '+v.title,schedule:{at,allowWhileIdle:true},extra:{vid:v.id}});
+   const base=1000+(d*3+k)*2;
+   const sets=[['From your watch list',wl],['Random pick',roulettePool]];
+   for(let j=0;j<sets.length;j++){
+    const pool=sets[j][1]; if(!pool.length)continue;
+    const v=pickOne(pool);
+    list.push({id:base+j,title:sets[j][0],body:v.title,schedule:{at,allowWhileIdle:true},smallIcon:'ic_stat_charlietube',extra:{vid:v.id},attachments:await thumbAttach(v)});
+   }
   }
   if(list.length)await ln.schedule({notifications:list});
  }catch(e){}
@@ -533,12 +594,83 @@ function webReminderTick(){
  try{const note=new Notification('CharlieTube',{body:'Watch next: '+v.title});note.onclick=()=>{window.focus();play(v.id)}}catch(e){}
 }
 setInterval(webReminderTick,30000);
+/* Gestures on the video: tap = play/pause, double tap = skip 10 s, swipe down = mini player, swipe up = full screen crop, seek bar */
+const G={mode:null,x:0,y:0,dy:0,last:0,side:0,pend:0,ctl:0};
+function showCtl(){document.body.classList.add('ctl');clearTimeout(G.ctl);G.ctl=setTimeout(()=>document.body.classList.remove('ctl'),3000)}
+function gSeekFrom(x){const tr=$('#gtrack');if(!tr||!ytp)return;const r=tr.getBoundingClientRect();const f=Math.min(1,Math.max(0,(x-r.left)/r.width));try{const d=ytp.getDuration()||0;if(d)ytp.seekTo(f*d)}catch(e){}}
+function gSkip(sec){try{ytp.seekTo(Math.max(0,ytp.getCurrentTime()+sec));toast(sec>0?'+10 seconds':'−10 seconds')}catch(e){}}
+function gToggle(){try{if(ytp.getPlayerState()===1)ytp.pauseVideo();else ytp.playVideo()}catch(e){}}
+document.addEventListener('touchstart',e=>{
+ if(!OFF||!$('#frame')||!ui.cur)return;
+ if(e.target.closest&&e.target.closest('#gbar')){G.mode='seek';gSeekFrom(e.touches[0].clientX);showCtl();return}
+ if(ui.mini){if(e.target.closest&&e.target.closest('button'))return}
+ else if(!(e.target.closest&&e.target.closest('#gv')))return;
+ const p=e.touches[0];G.x=p.clientX;G.y=p.clientY;G.mode='tap';G.dy=0;
+},{passive:true});
+document.addEventListener('touchmove',e=>{
+ if(!G.mode)return;const p=e.touches[0];
+ if(G.mode==='seek'){gSeekFrom(p.clientX);return}
+ const dx=p.clientX-G.x,dy=p.clientY-G.y;
+ if(G.mode==='tap'&&(Math.abs(dx)>10||Math.abs(dy)>10))G.mode=Math.abs(dy)>Math.abs(dx)?'v':'x';
+ if(G.mode==='v'){G.dy=dy;const fr=$('#frame');if(fr&&!ui.mini){fr.style.transform='translateY('+Math.max(0,dy)+'px)'}}
+},{passive:true});
+document.addEventListener('touchend',e=>{
+ const mode=G.mode;G.mode=null;if(!mode||mode==='seek'||mode==='x')return;
+ const fr=$('#frame'),H=innerHeight;
+ if(mode==='v'){
+  if(fr){fr.style.transition='transform .28s cubic-bezier(.2,.8,.2,1)';fr.style.transform=''}
+  setTimeout(()=>{if(fr)fr.style.transition=''},300);
+  if(!ui.mini&&G.dy>H*0.2){ui.mini=true;render();return}
+  if(ui.mini&&G.dy<-H*0.2){if(A.mexpand)A.mexpand();return}
+  if(!ui.mini&&G.dy<-H*0.2){cropGo();return}
+  return;
+ }
+ if(ui.mini||!fr)return;
+ const p=e.changedTouches[0],now=Date.now(),r=fr.getBoundingClientRect();
+ const side=p.clientX<r.left+r.width/2?-1:1;
+ if(now-G.last<350&&G.side===side){clearTimeout(G.pend);G.last=0;gSkip(side*10);return}
+ G.last=now;G.side=side;clearTimeout(G.pend);
+ G.pend=setTimeout(()=>{showCtl();gToggle()},330);
+},{passive:true});
+setInterval(()=>{const f=$('#gfill');if(!f||!ytp)return;try{const d=ytp.getDuration()||0,c=ytp.getCurrentTime()||0;f.style.width=(d?c/d*100:0)+'%'}catch(e){}},500);
+
+/* Offline player extras: title edit, speed, subtitles (SRT/VTT), double tap skip */
+function offBtns(v){
+ if(!OFF)return '';
+ return `<button class="key" data-a="edit" data-id="${v.id}" aria-label="Edit title" title="Edit title">${I.edit}</button>`+
+  `<button class="key" data-a="speed" aria-label="Playback speed" title="Playback speed">${ui.speed||1}×</button>`+
+  `<button class="key" data-a="subadd" data-id="${v.id}" aria-label="Add subtitle" title="Add subtitle">SRT</button>`+
+  `<button class="key ${ui.cc!==false?'on':''}" data-a="cc" aria-label="Subtitles on or off" title="Subtitles">CC</button>`;
+}
+async function applySub(id){
+ const f=$('#yt');if(!f||f.tagName!=='VIDEO')return;
+ try{f.defaultPlaybackRate=f.playbackRate=ui.speed||1}catch(e){}
+ f.querySelectorAll('track').forEach(x=>x.remove());
+ const v=S.videos.find(x=>x.id===id);if(!v||!OFF)return;
+ let r=null;try{r=await offDB('readonly',s=>s.get(v.vid))}catch(e){return}
+ if(!r||!r.sub)return;
+ const tr=document.createElement('track');tr.kind='subtitles';tr.label='Subtitles';tr.srclang='bn';tr.default=true;
+ tr.src=URL.createObjectURL(new Blob([r.sub],{type:'text/vtt'}));f.appendChild(tr);
+ setTimeout(()=>{const tt=f.textTracks&&f.textTracks[0];if(tt)tt.mode=ui.cc!==false?'showing':'hidden'},60);
+}
+
 async function nativeSetup(){
  const ln=LN(); if(!NATIVE()||!ln)return;
  try{
   const p=await ln.checkPermissions(); if(p.display!=='granted')await ln.requestPermissions();
   ln.addListener('localNotificationActionPerformed',e=>{const id=e.notification&&e.notification.extra&&e.notification.extra.vid;if(id&&S.videos.some(v=>v.id===id))play(id)});
   scheduleReminders();
+  const AP=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.App;
+  if(AP){AP.addListener('backButton',()=>{
+   if(R.open){closeReels();return}
+   if(!$('#srch').hidden){closeSrch();return}
+   if(!$('#qdo').hidden){$('#qdo').hidden=true;return}
+   if(ui.crop){setCrop(false);render();return}
+   if($('#sheetwrap')){closeSheet();return}
+   if($('#drawer').classList.contains('open')){drawer(false);return}
+   if(ui.view==='home'){AP.exitApp();return}
+   goBack();
+  })}
  }catch(e){}
 }
 document.addEventListener('change',e=>{
@@ -575,11 +707,10 @@ function render(){
  else if(ui.view==='categories')a.innerHTML=catsHTML();
  else if(ui.view==='history'){a.innerHTML=`<div class="sh"><h2>History</h2>${S.hist.length?'<button class="btn ghost sm" data-a="clearhist">Clear history</button>':''}</div>`+(S.hist.length?`<div class="list">${S.hist.map(h=>{const v=S.videos.find(x=>x.id===h.id);return v?`<button class="hist" data-a="play" data-id="${v.id}"><span class="th">${thumb(v)}</span><span><b>${esc(v.title)}</b><span>${new Date(h.t).toLocaleString([], {dateStyle:'medium',timeStyle:'short'})}</span></span></button>`:''}).join('')}</div>`:`<div class="empty"><p>Videos you play will show up here.</p></div>`)}
  else if(ui.view==='settings')a.innerHTML=`<div class="sh"><h2>Settings</h2></div>
-  <div class="s-row"><div>Offline mode<p>Play videos saved on this phone instead of YouTube.</p></div><button class="btn ghost sm" data-off>${OFF?'On':'Off'}</button></div>
-  <div class="s-row"><div>Auto pop-up play<p>When you leave a video that is playing, keep it playing in a small player.</p></div><button class="btn ghost sm" data-a="autopop">${S.autoPop===false?'Off':'On'}</button></div>
-  <div class="s-row"><div>Reminders<p>Three suggestions a day from your watch list and roulette.</p></div><button class="btn ghost sm" data-a="remind">${S.remind.on?'On':'Off'}</button></div>
+  <div class="s-row"><div>Offline mode<p>Play videos saved on this phone instead of YouTube. Turn off to use YouTube.</p></div><button class="btn ghost sm" data-off>${OFF?'On':'Off'}</button></div>
+    <div class="s-row"><div>Reminders<p>Three times a day: one pick from your watch list and one random pick, together.</p></div><button class="btn ghost sm" data-a="remind">${S.remind.on?'On':'Off'}</button></div>
   ${S.remind.on?`<div class="s-row"><div>Reminder times<p>When the three reminders arrive.</p></div><div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">${S.remind.times.map((t,i)=>`<input type="time" data-rtime="${i}" value="${t}" style="height:38px;border-radius:10px;background:var(--s2);border:1px solid var(--line);padding:0 8px;color:var(--tx)">`).join('')}</div></div>`:''}
-  <div class="s-row"><div>Backup<p>Copy everything as text, or save it to a file. Restoring adds to what you have now.</p></div><div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn ghost sm" data-a="copy">Copy</button><button class="btn ghost sm" data-a="paste">Paste</button><button class="btn ghost sm" data-a="backup">Save file</button><button class="btn ghost sm" data-a="share">Share</button><button class="btn ghost sm" data-a="copylink">Copy link</button><button class="btn ghost sm" data-a="restore">Restore file</button></div></div>
+  <div class="s-row"><div>Backup<p>Save everything to a file, or restore from one. Restoring adds to what you have now.</p></div><div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn ghost sm" data-a="backup">Save file</button><button class="btn ghost sm" data-a="restore">Restore file</button></div></div>
   <div class="s-row"><div>Titles under thumbnails<p>Show each video’s title on its card.</p></div><button class="btn ghost sm" data-a="titles">${S.titles?'On':'Off'}</button></div>
   <div class="s-row"><div>Original titles<p>${S.videos.filter(isPh).length} videos have a placeholder title. Needs internet.</p></div><button class="btn ghost sm" data-a="gettitles">Get titles</button></div>
   <div class="s-row"><div>Watch history<p>${S.hist.length} recent ${S.hist.length===1?'video':'videos'}</p></div><button class="btn ghost sm" data-a="clearhist">Clear</button></div>
@@ -628,7 +759,7 @@ let apiReady=false;
 (function(){const s=document.createElement('script');s.src='https://www.youtube.com/iframe_api';s.async=true;s.onerror=()=>{};document.head.appendChild(s);window.onYouTubeIframeAPIReady=()=>{apiReady=true;attach()}})();
 const ERR={2:'This video link isn’t valid.',5:'The player ran into an error. Try again later.',100:'This video was removed or is private.',101:'The owner doesn’t allow this video to be played outside YouTube.',150:'The owner doesn’t allow this video to be played outside YouTube.'};
 function attach(){
- const f=$('#yt');if(f&&f.tagName==='VIDEO'){const cid=ui.cur,x=S.videos.find(v=>v.id===cid);ytp=LP(f,{onReady:e=>getDur(e,cid),onStateChange:e=>{getDur(e,cid);track(e,cid)},onError:()=>toast('This video can’t be played')});ytp.load(x.vid,!!f.dataset.auto,+f.dataset.start||0);return}if(!f||!apiReady||!window.YT||!YT.Player)return;
+ const f=$('#yt');if(f&&f.tagName==='VIDEO'){const cid=ui.cur,x=S.videos.find(v=>v.id===cid);ytp=LP(f,{onReady:e=>getDur(e,cid),onStateChange:e=>{getDur(e,cid);track(e,cid)},onError:()=>toast('This video can’t be played')});ytp.load(x.vid,!!f.dataset.auto,+f.dataset.start||0);applySub(cid);return}if(!f||!apiReady||!window.YT||!YT.Player)return;
  try{const cid=ui.cur;ytp=new YT.Player('yt',{events:{onReady:e=>getDur(e,cid),onStateChange:e=>{getDur(e,cid);track(e,cid)},onError:e=>{const p=$('#perr');if(p){p.textContent=(ERR[e.data]||'This video can’t be played here.')+' Use Copy link under the title, then open the link in YouTube.';p.hidden=false}}}})}catch(e){}
 }
 function renderStage(){
@@ -640,7 +771,7 @@ function renderStage(){
  const o=location.origin&&location.origin!=='null'?'&origin='+encodeURIComponent(location.origin):'';
  const rs=v.dur>1200&&v.pos>5?'&start='+Math.floor(v.pos):'';
  const ap=ui.autoplay?'&autoplay=1':'';ui.autoplay=false;
- st.innerHTML=`<div class="frame${ui.mini?' mini':''}" id="frame"><iframe id="yt" title="${esc(v.title)}" src="https://www.youtube.com/embed/${v.vid}?enablejsapi=1&playsinline=1&rel=0${o}${rs}${ap}" allow="autoplay; accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe><div class="gz"></div><div class="mui"><button class="mgo" data-a="mexpand" aria-label="Open player"></button><button class="mt" data-a="mexpand">${esc(v.title)}</button><button class="mb" id="mpp" data-a="mpp" aria-label="Play or pause">${ap?I.pause:I.pl}</button><button class="mb" data-a="mnext" aria-label="Next video">${I.next}</button><button class="mb" data-a="mx" aria-label="Close player">${I.close}</button></div></div>
+ st.innerHTML=`<div class="frame${ui.mini?' mini':''}" id="frame"><iframe id="yt" title="${esc(v.title)}" src="https://www.youtube.com/embed/${v.vid}?enablejsapi=1&playsinline=1&rel=0${o}${rs}${ap}" allow="autoplay; accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>${OFF?'<div class="gv" id="gv"><div class="gbar" id="gbar"><div class="gtrack" id="gtrack"><div class="gfill" id="gfill"></div></div></div></div>':''}<div class="gz"></div><div class="mui"><button class="mgo" data-a="mexpand" aria-label="Open player"></button><button class="mt" data-a="mexpand">${esc(v.title)}</button><button class="mb" id="mpp" data-a="mpp" aria-label="Play or pause">${ap?I.pause:I.pl}</button><button class="mb" data-a="mnext" aria-label="Next video">${I.next}</button><button class="mb" data-a="mx" aria-label="Close player">${I.close}</button></div></div>
  <p class="err" id="perr" hidden></p>`;
  if(OFF){const f=$('#yt'),m=document.createElement('video');m.id='yt';m.controls=true;m.playsInline=true;m.dataset.auto=ap?1:'';m.dataset.start=rs?Math.floor(v.pos):'';f.replaceWith(m)}
  attach();cropApply();
@@ -804,7 +935,7 @@ function watchHTML(){
  const chips=[...own.map(c=>chip(c.id,c.name)),chip('all','All'),...same.map(c=>chip(c.id,c.name)),...other.map(c=>chip(c.id,c.name))].join('');
  const qs=new Set(ui.queue),list=watchFeed().filter(x=>!qs.has(x.id)),sim=similarTo(v,10).filter(x=>!qs.has(x.id));
  return `<h2 class="wtitle">${esc(v.title)}</h2>
- <div class="wacts"><button class="key ${v.fav?'on':''}" data-a="fav" data-id="${v.id}" aria-label="${v.fav?'Remove from favorites':'Add to favorites'}">${I.heart}</button><button class="key ${v.wl?'on':''}" data-a="wl" data-id="${v.id}" aria-label="${v.wl?'Remove from watch list':'Add to watch list'}">${I.wl}</button><button class="key" data-a="addcat" data-id="${v.id}" aria-label="Add to category">${I.tag}</button><button class="key del" data-a="del" data-id="${v.id}" aria-label="Delete">${I.trash}</button><button class="key ${bgOn()?'on':''}" data-a="bg" aria-label="Background play" title="Background play">${I.bg}</button><button class="key upb ${slActive()?'on':''}" data-a="sleep" aria-label="Sleep timer" title="Sleep timer">${I.timer}${slActive()?`<span class="bdg">${Math.ceil(ui.sl.left/60)}</span>`:''}</button><button class="key ext" data-a="copylk" data-id="${v.id}" aria-label="Copy link" title="Copy link">${I.link}</button></div>
+ <div class="wacts">${offBtns(v)}<button class="key ${v.fav?'on':''}" data-a="fav" data-id="${v.id}" aria-label="${v.fav?'Remove from favorites':'Add to favorites'}">${I.heart}</button><button class="key ${v.wl?'on':''}" data-a="wl" data-id="${v.id}" aria-label="${v.wl?'Remove from watch list':'Add to watch list'}">${I.wl}</button><button class="key" data-a="addcat" data-id="${v.id}" aria-label="Add to category">${I.tag}</button><button class="key del" data-a="del" data-id="${v.id}" aria-label="Delete">${I.trash}</button><button class="key ${bgOn()?'on':''}" data-a="bg" aria-label="Background play" title="Background play">${I.bg}</button><button class="key upb ${slActive()?'on':''}" data-a="sleep" aria-label="Sleep timer" title="Sleep timer">${I.timer}${slActive()?`<span class="bdg">${Math.ceil(ui.sl.left/60)}</span>`:''}</button><button class="key ext" data-a="copylk" data-id="${v.id}" aria-label="Copy link" title="Copy link">${I.link}</button></div>
  <div class="row-scroll chiprow">${chips}</div>
  <div class="wsort">${upBtn('key')}<button class="key" data-a="sort" aria-label="Sort by" title="Sort by">${I.sort}</button></div>
  ${sim.length?`<div class="sh"><h2>More like this</h2></div><div class="row-scroll" style="margin-bottom:18px">${sim.map(card).join('')}</div>`:''}
@@ -1432,7 +1563,7 @@ async function copyText(t){
  try{const a=document.createElement('textarea');a.value=t;a.style.cssText='position:fixed;left:-9999px;top:0';document.body.appendChild(a);a.select();a.setSelectionRange(0,t.length);const ok=document.execCommand('copy');a.remove();return ok}catch(e){return false}
 }
 function showCopy(t,h){
- sheet(`<h2>${h||'Copy your backup'}</h2><p>Your browser blocked automatic copying. Press and hold inside the box, choose Select all, then Copy.</p><textarea id="bk" readonly>${esc(t)}</textarea><div class="row"><button class="btn" data-a="close">Done</button></div>`);
+ sheet(`<h2>${h||'Copy your backup'}</h2><p>Automatic copying was blocked. Press and hold inside the box, choose Select all, then Copy.</p><textarea id="bk" readonly>${esc(t)}</textarea><div class="row"><button class="btn" data-a="close">Done</button></div>`);
  setTimeout(()=>{const x=$('#bk');if(x){x.focus();x.select();x.setSelectionRange(0,x.value.length)}},80);
 }
 function saveText(t){
@@ -1474,7 +1605,14 @@ async function checkLink(){
   sheet(`<h2>Backup found in this link</h2><p>${d.videos.length} videos and ${(d.cats||[]).length} categories.</p><div class="row"><button class="btn ghost sm" data-a="close">Close</button><button class="btn ghost sm" data-a="lsave">Save as file</button><button class="btn sm" data-a="lrestore">Restore here</button></div>`);
  }catch(e){clean();toast('This backup link couldn’t be read')}
 }
-function backupSave(){
+const FS=()=>window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.Filesystem;
+async function backupSave(){
+ const fname='my-video-library-backup-'+new Date().toISOString().slice(0,10)+'.json';
+ const fsp=FS();
+ if(NATIVE()&&fsp){
+  try{await fsp.writeFile({path:fname,data:backupJSON(),directory:'DOCUMENTS',encoding:'utf8',recursive:true});toast('Saved to Documents: '+fname);return}
+  catch(e){toast('Could not save. Allow storage access in phone settings.');return}
+ }
  try{
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([backupJSON()],{type:'application/json'}));
   a.download='my-video-library-backup-'+new Date().toISOString().slice(0,10)+'.json';
@@ -1633,6 +1771,22 @@ const A={
  play,
  fav:id=>{const v=S.videos.find(x=>x.id===id);v.fav=!v.fav;save();render()},
  edit:id=>videoSheet(id),
+ speed:()=>{const L=[1,1.5,2,0.5];ui.speed=L[(L.indexOf(ui.speed||1)+1)%L.length];try{ytp&&ytp.setPlaybackRate(ui.speed)}catch(e){}render();const f=$('#yt');if(f){try{f.defaultPlaybackRate=f.playbackRate=ui.speed}catch(e){}}},
+ cc:()=>{ui.cc=ui.cc===false;const f=$('#yt');const tt=f&&f.textTracks&&f.textTracks[0];if(tt)tt.mode=ui.cc?'showing':'hidden';render()},
+ subadd:id=>{
+  const inp=document.createElement('input');inp.type='file';inp.accept='.srt,.vtt,text/plain';
+  inp.onchange=async()=>{
+   const f=inp.files[0];if(!f)return;
+   try{
+    let t=(await f.text()).replace(/\r/g,'');
+    if(!/^WEBVTT/.test(t))t='WEBVTT\n\n'+t.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g,'$1.$2');
+    const v=S.videos.find(x=>x.id===id);if(!v)return;
+    await offDB('readwrite',st=>{const q=st.get(v.vid);q.onsuccess=()=>{const r=q.result;if(r){r.sub=t;st.put(r)}};return q});
+    toast('Subtitle added');ui.cc=true;if(ui.cur===id)applySub(id);render();
+   }catch(e){toast('Could not read this subtitle file')}
+  };
+  inp.click();
+ },
  del:id=>confirmSheet('Delete video?','This removes it from your library, favorites and history.','Delete','delok',id),
  delok:id=>{S.videos=S.videos.filter(v=>v.id!==id);S.hist=S.hist.filter(h=>h.id!==id);if(ui.cur===id)ui.cur=null;save();closeSheet();render();toast('Video deleted')},
  filter:id=>{const c=S.cats.find(x=>x.id===id);ui.subj=c.subj||'';ui.fcat=id;go('subject')},
