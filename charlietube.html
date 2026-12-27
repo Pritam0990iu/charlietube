@@ -370,6 +370,18 @@ body.ctl .gbar{opacity:1;pointer-events:auto}
 #frame.editing .opadd{min-width:40px;height:40px}
 .natbtn{position:fixed;right:14px;bottom:86px;z-index:900;height:44px;padding:0 16px;border-radius:999px;background:var(--p);color:#fff;font-weight:700;border:0;box-shadow:0 4px 14px rgba(0,0,0,.4)}
 .natbtn[hidden]{display:none}
+.galbtn{position:fixed;left:14px;bottom:86px;z-index:900;height:44px;padding:0 16px;border-radius:999px;background:var(--s2);color:#fff;font-weight:700;border:1px solid rgba(255,255,255,.15)}
+.galbtn[hidden]{display:none}
+.galpanel{display:none;position:fixed;inset:0;z-index:1500;background:#0b0a10;padding:14px;flex-direction:column;gap:10px}
+.galpanel.show{display:flex}
+.galhead{display:flex;align-items:center;justify-content:space-between;color:#fff;font-weight:800;font-size:1.1rem}
+.galhead button{width:40px;height:40px;border-radius:999px;background:var(--s2);color:#fff;font-size:1rem}
+#galsearch{height:42px;border-radius:12px;border:1px solid rgba(255,255,255,.15);background:#17151f;color:#fff;padding:0 12px}
+#gallist{flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px}
+.galitem{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:12px;border-radius:12px;background:#17151f;color:#fff;text-align:left;border:0}
+.gn{font-weight:600;word-break:break-word}
+.gm{color:#aaa;font-size:.78rem}
+#gallist p{color:#aaa}
 </style>
 </head>
 <body>
@@ -971,6 +983,27 @@ setInterval(()=>{
  if(OP.ab&&OP.ab.b!=null&&v.currentTime>=OP.ab.b)v.currentTime=OP.ab.a;
  setRowIcons();
 },250);
+/* Gallery: all videos on the phone, loaded from MediaStore. Tap one to play it in the native player. */
+let GAL=[];
+function galDur(ms){const t=Math.round((ms||0)/1000);const h=Math.floor(t/3600),m=Math.floor(t%3600/60),x=t%60;const p=n=>String(n).padStart(2,'0');return h?h+':'+p(m)+':'+p(x):m+':'+p(x)}
+function renderGallery(err){
+ const L=$('#gallist');if(!L)return;
+ if(err){L.innerHTML='<p>Allow video access in phone settings, then open Gallery again.</p>';return}
+ const q=(($('#galsearch')||{}).value||'').toLowerCase();
+ const items=GAL.filter(v=>((v.title||v.name)||'').toLowerCase().indexOf(q)>=0);
+ L.innerHTML=items.slice(0,500).map(v=>`<button class="galitem" data-uri="${qesc(v.uri)}" data-name="${qesc(v.title||v.name)}"><span class="gn">${qesc(v.title||v.name)}</span><span class="gm">${galDur(v.duration)} · ${((v.size||0)/1048576).toFixed(0)} MB</span></button>`).join('')||'<p>No videos found</p>';
+}
+async function loadGallery(){
+ const NP=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.NativePlayer;
+ if(!NP)return;
+ try{const r=await NP.listVideos();GAL=(r&&r.videos)||[];renderGallery(GAL.length===0)}catch(e){GAL=[];renderGallery(true)}
+}
+document.addEventListener('input',e=>{if(e.target&&e.target.id==='galsearch')renderGallery(false)});
+document.addEventListener('click',e=>{
+ if(e.target.closest&&e.target.closest('#galclose')){$('#galpanel').classList.remove('show');return}
+ const it=e.target.closest&&e.target.closest('.galitem');
+ if(it){const NP=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.NativePlayer;if(NP)NP.playUri({uri:it.dataset.uri,name:it.dataset.name}).catch(()=>{})}
+});
 window.addEventListener('resize',()=>applyOSize());
 document.addEventListener('fullscreenchange',()=>{
  const f=$('#frame');
@@ -1013,6 +1046,7 @@ async function nativeSetup(){
   const NP=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.NativePlayer;
   const nb=$('#natbtn');
   if(NP&&nb){nb.hidden=false;nb.onclick=()=>{NP.pickAndPlay().catch(()=>{})}}
+  if(NP){const gb=$('#galbtn');if(gb){gb.hidden=false;gb.onclick=()=>{$('#galpanel').classList.add('show');loadGallery()}}loadGallery()}
   const AP=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.App;
   if(AP){AP.addListener('backButton',()=>{
    if(R.open){closeReels();return}
@@ -2214,5 +2248,7 @@ checkLink();
 nativeSetup();
 </script>
 <button class="natbtn" id="natbtn" hidden>▶ Native player</button>
+<button class="galbtn" id="galbtn" hidden>🎬 Gallery</button>
+<div class="galpanel" id="galpanel"><div class="galhead"><span>Gallery</span><button id="galclose" aria-label="Close">✕</button></div><input id="galsearch" placeholder="Search videos" /><div id="gallist"></div></div>
 </body>
 </html>

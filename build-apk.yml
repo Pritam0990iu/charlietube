@@ -59,7 +59,7 @@ jobs:
           open(p, 'w', encoding='utf-8').write(s)
           EOF
 
-      - name: Full screen main activity and native player
+      - name: Native player, background playback and downloads
         run: |
           D=android/app/src/main/java/com/charlie/tube
           mkdir -p $D
@@ -82,6 +82,24 @@ jobs:
                   WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
               }
               hideBars();
+              requestStartupPermissions();
+            }
+
+            private void requestStartupPermissions() {
+              java.util.ArrayList<String> need = new java.util.ArrayList<>();
+              if (Build.VERSION.SDK_INT >= 33) {
+                if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                  need.add(android.Manifest.permission.POST_NOTIFICATIONS);
+                }
+                if (checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                  need.add(android.Manifest.permission.READ_MEDIA_VIDEO);
+                }
+              } else if (checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                need.add(android.Manifest.permission.READ_EXTERNAL_STORAGE);
+              }
+              if (!need.isEmpty()) {
+                requestPermissions(need.toArray(new String[0]), 100);
+              }
             }
 
             @Override
@@ -105,17 +123,28 @@ jobs:
           package com.charlie.tube;
 
           import android.app.Activity;
+          import android.content.ContentResolver;
+          import android.content.ContentUris;
+          import android.content.ContentValues;
           import android.content.Intent;
           import android.database.Cursor;
           import android.net.Uri;
+          import android.os.Build;
+          import android.os.Environment;
+          import android.provider.MediaStore;
           import android.provider.OpenableColumns;
           import androidx.activity.result.ActivityResult;
+          import com.getcapacitor.JSArray;
           import com.getcapacitor.JSObject;
           import com.getcapacitor.Plugin;
           import com.getcapacitor.PluginCall;
           import com.getcapacitor.PluginMethod;
           import com.getcapacitor.annotation.ActivityCallback;
           import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
 
           @CapacitorPlugin(name = "NativePlayer")
           public class NativePlayerPlugin extends Plugin {
@@ -161,22 +190,157 @@ jobs:
               r.put("name", name);
               call.resolve(r);
             }
+
+            @PluginMethod
+            public void saveToDownloads(PluginCall call) {
+              String name = call.getString("name", "backup.json");
+              String data = call.getString("data", "");
+              try {
+                byte[] bytes = data.getBytes(StandardCharsets.UTF_8);
+                ContentResolver cr = getContext().getContentResolver();
+                if (Build.VERSION.SDK_INT >= 29) {
+                  ContentValues v = new ContentValues();
+                  v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                  v.put(MediaStore.Downloads.MIME_TYPE, "application/json");
+                  v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                  Uri u = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                  if (u == null) { call.reject("cannot create file"); return; }
+                  try (OutputStream os = cr.openOutputStream(u)) { os.write(bytes); }
+                } else {
+                  File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                  dir.mkdirs();
+                  File f = new File(dir, name);
+                  try (FileOutputStream fo = new FileOutputStream(f)) { fo.write(bytes); }
+                }
+                JSObject r = new JSObject();
+                r.put("name", name);
+                call.resolve(r);
+              } catch (Exception e) {
+                call.reject("save failed: " + e.getMessage());
+              }
+            }
+
+            @PluginMethod
+            public void playUri(PluginCall call) {
+              String uri = call.getString("uri", "");
+              String name = call.getString("name", "Video");
+              if (uri.isEmpty()) {
+                call.reject("no uri");
+                return;
+              }
+              Intent p = new Intent(getContext(), PlayerActivity.class);
+              p.setData(Uri.parse(uri));
+              p.putExtra("name", name);
+              p.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+              getActivity().startActivity(p);
+              call.resolve();
+            }
+
+            @PluginMethod
+            public void listVideos(PluginCall call) {
+              try {
+                JSArray arr = new JSArray();
+                String[] proj = {
+                  MediaStore.Video.Media._ID,
+                  MediaStore.Video.Media.DISPLAY_NAME,
+                  MediaStore.Video.Media.DURATION,
+                  MediaStore.Video.Media.SIZE,
+                  MediaStore.Video.Media.DATE_ADDED,
+                  MediaStore.Video.Media.TITLE
+                };
+                try (Cursor c = getContext().getContentResolver().query(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI, proj, null, null,
+                    MediaStore.Video.Media.DATE_ADDED + " DESC")) {
+                  if (c != null) {
+                    int iId = c.getColumnIndexOrThrow(MediaStore.Video.Media._ID);
+                    int iName = c.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME);
+                    int iDur = c.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION);
+                    int iSize = c.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE);
+                    int iTitle = c.getColumnIndexOrThrow(MediaStore.Video.Media.TITLE);
+                    while (c.moveToNext()) {
+                      JSObject o = new JSObject();
+                      long id = c.getLong(iId);
+                      o.put("uri", ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id).toString());
+                      o.put("name", c.getString(iName));
+                      o.put("duration", c.getLong(iDur));
+                      o.put("size", c.getLong(iSize));
+                      String t = c.getString(iTitle);
+                      o.put("title", t == null || t.trim().isEmpty() ? c.getString(iName) : t);
+                      arr.put(o);
+                    }
+                  }
+                }
+                JSObject r = new JSObject();
+                r.put("videos", arr);
+                call.resolve(r);
+              } catch (Exception e) {
+                call.reject("list failed: " + e.getMessage());
+              }
+            }
+          }
+          EOF
+          cat > $D/PlaybackService.java << 'EOF'
+          package com.charlie.tube;
+
+          import androidx.annotation.Nullable;
+          import androidx.media3.exoplayer.DefaultRenderersFactory;
+          import androidx.media3.exoplayer.ExoPlayer;
+          import androidx.media3.session.MediaSession;
+          import androidx.media3.session.MediaSessionService;
+
+          public class PlaybackService extends MediaSessionService {
+            private MediaSession session;
+
+            @Override
+            public void onCreate() {
+              super.onCreate();
+              DefaultRenderersFactory rf = new DefaultRenderersFactory(this)
+                  .setEnableDecoderFallback(true)
+                  .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
+              ExoPlayer player = new ExoPlayer.Builder(this, rf).build();
+              session = new MediaSession.Builder(this, player).build();
+            }
+
+            @Nullable
+            @Override
+            public MediaSession onGetSession(MediaSession.ControllerInfo controllerInfo) {
+              return session;
+            }
+
+            @Override
+            public void onDestroy() {
+              if (session != null) {
+                session.getPlayer().release();
+                session.release();
+                session = null;
+              }
+              super.onDestroy();
+            }
           }
           EOF
           cat > $D/PlayerActivity.java << 'EOF'
           package com.charlie.tube;
 
+          import android.Manifest;
           import android.app.Activity;
+          import android.content.ComponentName;
+          import android.content.pm.PackageManager;
           import android.net.Uri;
+          import android.os.Build;
           import android.os.Bundle;
           import android.view.View;
           import android.view.WindowManager;
           import androidx.media3.common.MediaItem;
-          import androidx.media3.exoplayer.ExoPlayer;
+          import androidx.media3.common.MediaMetadata;
+          import androidx.media3.session.MediaController;
+          import androidx.media3.session.SessionToken;
           import androidx.media3.ui.PlayerView;
+          import com.google.common.util.concurrent.ListenableFuture;
+          import com.google.common.util.concurrent.MoreExecutors;
 
           public class PlayerActivity extends Activity {
-            private ExoPlayer player;
+            private MediaController controller;
+            private ListenableFuture<MediaController> future;
 
             @Override
             protected void onCreate(Bundle savedInstanceState) {
@@ -187,13 +351,39 @@ jobs:
               pv.setControllerShowTimeoutMs(4000);
               setContentView(pv);
               hideBars();
-              player = new ExoPlayer.Builder(this).build();
-              pv.setPlayer(player);
-              Uri uri = getIntent().getData();
-              if (uri != null) {
-                player.setMediaItem(MediaItem.fromUri(uri));
-                player.prepare();
-                player.setPlayWhenReady(true);
+              if (Build.VERSION.SDK_INT >= 33
+                  && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+              }
+              SessionToken token = new SessionToken(this, new ComponentName(this, PlaybackService.class));
+              future = new MediaController.Builder(this, token).buildAsync();
+              future.addListener(new Runnable() {
+                @Override
+                public void run() {
+                  try {
+                    controller = future.get();
+                    pv.setPlayer(controller);
+                    Uri uri = getIntent().getData();
+                    String name = getIntent().getStringExtra("name");
+                    if (uri != null) {
+                      MediaMetadata meta = new MediaMetadata.Builder().setTitle(name == null ? "Video" : name).build();
+                      MediaItem item = new MediaItem.Builder().setUri(uri).setMediaMetadata(meta).build();
+                      controller.setMediaItem(item);
+                      controller.prepare();
+                      controller.play();
+                    }
+                  } catch (Exception e) {
+                    finish();
+                  }
+                }
+              }, MoreExecutors.directExecutor());
+            }
+
+            @Override
+            protected void onUserLeaveHint() {
+              super.onUserLeaveHint();
+              if (controller != null && controller.isPlaying() && Build.VERSION.SDK_INT >= 26) {
+                enterPictureInPictureMode(new android.app.PictureInPictureParams.Builder().build());
               }
             }
 
@@ -206,77 +396,33 @@ jobs:
             }
 
             @Override
-            protected void onPause() {
-              super.onPause();
-              if (player != null) player.pause();
-            }
-
-            @Override
             protected void onDestroy() {
-              if (player != null) {
-                player.release();
-                player = null;
+              if (isFinishing() && controller != null) {
+                controller.stop();
+                controller.clearMediaItems();
               }
+              if (future != null) MediaController.releaseFuture(future);
               super.onDestroy();
             }
           }
           EOF
           python3 - <<'EOF'
-          p = 'android/app/src/main/java/com/charlie/tube/NativePlayerPlugin.java'
-          s = open(p, encoding='utf-8').read()
-          method = r'''
-          @PluginMethod
-          public void saveToDownloads(PluginCall call) {
-            String name = call.getString("name", "backup.json");
-            String data = call.getString("data", "");
-            try {
-              byte[] bytes = data.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-              android.content.ContentResolver cr = getContext().getContentResolver();
-              if (android.os.Build.VERSION.SDK_INT >= 29) {
-                android.content.ContentValues v = new android.content.ContentValues();
-                v.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name);
-                v.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/json");
-                v.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS);
-                Uri u = cr.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
-                if (u == null) { call.reject("cannot create file"); return; }
-                try (java.io.OutputStream os = cr.openOutputStream(u)) { os.write(bytes); }
-              } else {
-                java.io.File dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
-                dir.mkdirs();
-                java.io.File f = new java.io.File(dir, name);
-                try (java.io.FileOutputStream fo = new java.io.FileOutputStream(f)) { fo.write(bytes); }
-              }
-              JSObject r = new JSObject();
-              r.put("name", name);
-              call.resolve(r);
-            } catch (Exception e) {
-              call.reject("save failed: " + e.getMessage());
-            }
-          }
-          '''
-          i = s.rstrip().rfind('}')
-          s = s[:i] + method + '}\n'
-          open(p, 'w', encoding='utf-8').write(s)
+          g = 'android/app/build.gradle'
+          s = open(g, encoding='utf-8').read()
+          if 'media3-session' not in s:
+              s = s.replace('dependencies {', 'dependencies {\n    implementation "androidx.media3:media3-exoplayer:1.4.1"\n    implementation "androidx.media3:media3-ui:1.4.1"\n    implementation "androidx.media3:media3-session:1.4.1"', 1)
+              open(g, 'w', encoding='utf-8').write(s)
           m = 'android/app/src/main/AndroidManifest.xml'
           t = open(m, encoding='utf-8').read()
           if 'supportsPictureInPicture' not in t:
               t = t.replace('android:name=".MainActivity"', 'android:name=".MainActivity" android:supportsPictureInPicture="true"', 1)
-              open(m, 'w', encoding='utf-8').write(t)
-          EOF
-
-          python3 - <<'EOF'
-          import re
-          g = 'android/app/build.gradle'
-          s = open(g, encoding='utf-8').read()
-          if 'media3-exoplayer' not in s:
-              s = s.replace('dependencies {', 'dependencies {\n    implementation "androidx.media3:media3-exoplayer:1.4.1"\n    implementation "androidx.media3:media3-ui:1.4.1"', 1)
-              open(g, 'w', encoding='utf-8').write(s)
-          m = 'android/app/src/main/AndroidManifest.xml'
-          t = open(m, encoding='utf-8').read()
           if 'PlayerActivity' not in t:
-              act = '    <activity android:name=".PlayerActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />\n'
+              act = '    <activity android:name=".PlayerActivity" android:exported="false" android:supportsPictureInPicture="true" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />\n'
               t = t.replace('</application>', act + '    </application>', 1)
-              open(m, 'w', encoding='utf-8').write(t)
+          if 'PlaybackService' not in t:
+              svc = '    <service android:name=".PlaybackService" android:exported="true" android:foregroundServiceType="mediaPlayback">\n      <intent-filter>\n        <action android:name="androidx.media3.session.MediaSessionService" />\n      </intent-filter>\n    </service>\n'
+              t = t.replace('</application>', svc + '    </application>', 1)
+          open(m, 'w', encoding='utf-8').write(t)
           EOF
 
       - name: Build debug APK
