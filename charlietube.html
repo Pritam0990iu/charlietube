@@ -368,6 +368,8 @@ body.ctl .gbar{opacity:1;pointer-events:auto}
 #frame.editing .opslot{flex:0 0 auto;flex-wrap:nowrap;min-width:48px;min-height:44px;touch-action:none}
 #frame.editing .opslot .opi{flex:0 0 auto;min-width:40px;height:40px}
 #frame.editing .opadd{min-width:40px;height:40px}
+.natbtn{position:fixed;right:14px;bottom:86px;z-index:900;height:44px;padding:0 16px;border-radius:999px;background:var(--p);color:#fff;font-weight:700;border:0;box-shadow:0 4px 14px rgba(0,0,0,.4)}
+.natbtn[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -1008,6 +1010,9 @@ async function nativeSetup(){
   const p=await ln.checkPermissions(); if(p.display!=='granted')await ln.requestPermissions();
   ln.addListener('localNotificationActionPerformed',e=>{const id=e.notification&&e.notification.extra&&e.notification.extra.vid;if(id&&S.videos.some(v=>v.id===id))play(id)});
   scheduleReminders();
+  const NP=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.NativePlayer;
+  const nb=$('#natbtn');
+  if(NP&&nb){nb.hidden=false;nb.onclick=()=>{NP.pickAndPlay().catch(()=>{})}}
   const AP=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.App;
   if(AP){AP.addListener('backButton',()=>{
    if(R.open){closeReels();return}
@@ -1958,6 +1963,8 @@ const FS=()=>window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.Filesystem;
 async function backupSave(){
  const fname='my-video-library-backup-'+new Date().toISOString().slice(0,10)+'.json';
  const fsp=FS();
+ const NP2=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.NativePlayer;
+ if(NATIVE()&&NP2){try{const r=await NP2.saveToDownloads({name:fname,data:backupJSON()});toast('Saved to Downloads: '+r.name);return}catch(e){toast('Could not save: '+((e&&e.message)||'unknown error'));return}}
  if(NATIVE()&&fsp){
   try{await fsp.writeFile({path:fname,data:backupJSON(),directory:'DOCUMENTS',encoding:'utf8',recursive:true});toast('Saved to Documents: '+fname);return}
   catch(e){toast('Could not save. Allow storage access in phone settings.');return}
@@ -2206,5 +2213,6 @@ buildNav();render();
 checkLink();
 nativeSetup();
 </script>
+<button class="natbtn" id="natbtn" hidden>▶ Native player</button>
 </body>
 </html>
